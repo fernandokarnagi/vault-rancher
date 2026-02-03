@@ -1,0 +1,140 @@
+# all-k8s-resources.yaml
+# Combined Kubernetes manifests for Vault Secrets Operator demo (AppRole auth)
+# This file is for reference - the scripts create these resources individually
+
+---
+# Namespace for application workloads
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ccoevaulttest
+
+---
+# Secret containing AppRole credentials
+# Created by 02-setup-vault-approle-auth.sh
+# The "id" key contains the secret_id (VSO expects this key name)
+apiVersion: v1
+kind: Secret
+metadata:
+  name: vault-approle-creds
+  namespace: ccoevaulttest
+type: Opaque
+data:
+  role_id: <base64-encoded-role-id>
+  id: <base64-encoded-secret-id>
+
+---
+# VaultConnection - defines how to connect to Vault
+apiVersion: secrets.hashicorp.com/v1beta1
+kind: VaultConnection
+metadata:
+  name: vault-connection
+  namespace: ccoevaulttest
+spec:
+  address: http://xx.xx.xx.xx:8200
+  skipTLSVerify: true
+
+---
+# VaultAuth - defines how to authenticate with Vault using AppRole
+apiVersion: secrets.hashicorp.com/v1beta1
+kind: VaultAuth
+metadata:
+  name: vault-auth
+  namespace: ccoevaulttest
+spec:
+  vaultConnectionRef: vault-connection
+  method: appRole
+  mount: approle
+  appRole:
+    roleId: "<role-id-value>"
+    secretRef: "vault-approle-creds"
+
+---
+# VaultStaticSecret - syncs Vault secrets to K8s Secret
+apiVersion: secrets.hashicorp.com/v1beta1
+kind: VaultStaticSecret
+metadata:
+  name: app-secret
+  namespace: ccoevaulttest
+spec:
+  vaultAuthRef: vault-auth
+  type: kv-v2
+  mount: secret
+  path: ccoevaulttest/app-secrets
+  destination:
+    name: app-secret
+    create: true
+    type: Opaque
+    labels:
+      app: ccoevaulttest
+      managed-by: vault-secrets-operator
+  refreshAfter: 30s
+
+---
+# Test Deployment - consumes secrets from Vault via VSO
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vault-secret-test
+  namespace: ccoevaulttest
+  labels:
+    app: vault-secret-test
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: vault-secret-test
+  template:
+    metadata:
+      labels:
+        app: vault-secret-test
+    spec:
+      containers:
+      - name: app
+        image: busybox:latest
+        command:
+          - /bin/sh
+          - -c
+          - |
+            echo "Vault Secret Test - Secrets loaded successfully!"
+            echo "USERNAME: ${USERNAME}"
+            echo "DATABASE_HOST: ${DATABASE_HOST}"
+            sleep infinity
+        env:
+          - name: USERNAME
+            valueFrom:
+              secretKeyRef:
+                name: app-secret
+                key: username
+          - name: PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: app-secret
+                key: password
+          - name: DATABASE_HOST
+            valueFrom:
+              secretKeyRef:
+                name: app-secret
+                key: database_host
+          - name: DATABASE_PORT
+            valueFrom:
+              secretKeyRef:
+                name: app-secret
+                key: database_port
+          - name: API_KEY
+            valueFrom:
+              secretKeyRef:
+                name: app-secret
+                key: api_key
+        volumeMounts:
+          - name: secrets-volume
+            mountPath: /etc/secrets
+            readOnly: true
+        resources:
+          limits:
+            memory: "64Mi"
+            cpu: "100m"
+      volumes:
+        - name: secrets-volume
+          secret:
+            secretName: app-secret
